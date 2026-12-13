@@ -1,0 +1,141 @@
+<Window x:Class="WindowCropper.Views.CropHudWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None"
+        AllowsTransparency="False"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        Background="{DynamicResource HudBarBackground}">
+
+    <Window.Resources>
+        <Style x:Key="HudButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource HudForeground}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Width" Value="28" />
+            <Setter Property="Height" Value="24" />
+            <Setter Property="FontFamily" Value="Segoe MDL2 Assets" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bg" Background="{TemplateBinding Background}" CornerRadius="3">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource HudButtonHover}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="6" />
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="6" />
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="6" />
+            <RowDefinition Height="28" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="6" />
+        </Grid.RowDefinitions>
+
+        <!-- Top-bar (row 1, col 1) -->
+        <Grid Grid.Row="1" Grid.Column="1" Background="{DynamicResource HudBarBackground}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <!-- Drag handle area -->
+            <Border x:Name="DragBar"
+                    Grid.Column="0"
+                    Background="Transparent"
+                    Cursor="SizeAll"
+                    MouseLeftButtonDown="OnDragBarMouseDown"
+                    MouseMove="OnDragBarMouseMove"
+                    MouseLeftButtonUp="OnDragBarMouseUp">
+                <Grid VerticalAlignment="Center" Margin="6,0,6,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0"
+                               Text="&#xE76F;"
+                               FontFamily="Segoe MDL2 Assets"
+                               FontSize="10"
+                               Foreground="{DynamicResource HudMutedForeground}"
+                               VerticalAlignment="Center"
+                               Margin="0,0,6,0" />
+                    <TextBlock x:Name="TitleText"
+                               Grid.Column="1"
+                               Foreground="{DynamicResource HudForeground}"
+                               FontFamily="Segoe UI"
+                               FontSize="11.5"
+                               FontWeight="Medium"
+                               TextTrimming="CharacterEllipsis"
+                               VerticalAlignment="Center" />
+                </Grid>
+            </Border>
+
+            <!-- Top-right action buttons: Pin, Restore (Opt-out), Close -->
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,2,0">
+                <Button x:Name="PinButton"
+                        Style="{StaticResource HudButtonStyle}"
+                        Content="&#xE718;"
+                        ToolTip="Toggle Always on Top"
+                        Click="OnPinClick" />
+
+                <Button x:Name="RestoreButton"
+                        Style="{StaticResource HudButtonStyle}"
+                        Foreground="{DynamicResource HudAccentBrush}"
+                        Content="&#xE73F;"
+                        ToolTip="Restore full window (Opt out)"
+                        Click="OnRestoreClick" />
+
+                <Button x:Name="CloseButton"
+                        Content="&#xE8BB;"
+                        ToolTip="Close target window"
+                        Click="OnCloseTargetClick">
+                    <Button.Style>
+                        <Style TargetType="Button" BasedOn="{StaticResource HudButtonStyle}">
+                            <Style.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter Property="Background" Value="#DC2626" />
+                                    <Setter Property="Foreground" Value="#FFFFFF" />
+                                </Trigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <!-- 8 Resize Grips on the 6px border -->
+        <Border Grid.Row="0" Grid.Column="0" Background="{DynamicResource HudFrameBrush}" Cursor="SizeNWSE" Tag="TopLeft"
+                MouseLeftButtonDown="OnGripMouseDown" MouseMove="OnGripMouseMove" MouseLeftButtonUp="OnGripMouseUp" />
+        <Border Grid.Row="0" Grid.Column="1" Background="{DynamicResource HudFrameBrush}" Cursor="SizeNS" Tag="Top"
+                MouseLeftButtonDown="OnGripMouseDown" MouseMove="OnGripMouseMove" MouseLeftButtonUp="OnGripMouseUp" />
+        <Border Grid.Row="0" Grid.Column="2" Background="{DynamicResource HudFrameBrush}" Cursor="SizeNESW" Tag="TopRight"
+                MouseLeftButtonDown="OnGripMouseDown" MouseMove="OnGripMouseMove" MouseLeftButtonUp="OnGripMouseUp" />
+
+        <Border Grid.Row="1" Grid.RowSpan="2" Grid.Column="0" Background="{DynamicResource HudFrameBrush}" Cursor="SizeWE" Tag="Left"
+                MouseLeftButtonDown="OnGripMouseDown" MouseMove="OnGripMouseMove" MouseLeftButtonUp="OnGripMouseUp" />
+        <Border Grid.Row="1" Grid.RowSpan="2" Grid.Column="2" Background="{DynamicResource HudFrameBrush}" Cursor="SizeWE" Tag="Right"
+                MouseLeftButtonDown="OnGripMouseDown" MouseMove="OnGripMouseMove" MouseLeftButtonUp="OnGripMouseUp" />
+
+        <Border Grid.Row="3" Grid.Column="0" Background="{DynamicResource HudFrameBrush}" Cursor="SizeNESW" Tag="BottomLeft"
+                MouseLeftButtonDown="OnGripMouseDown" MouseMove="OnGripMouseMove" MouseLeftButtonUp="OnGripMouseUp" />
+        <Border Grid.Row="3" Grid.Column="1" Background="{DynamicResource HudFrameBrush}" Cursor="SizeNS" Tag="Bottom"
+                MouseLeftButtonDown="OnGripMouseDown" MouseMove="OnGripMouseMove" MouseLeftButtonUp="OnGripMouseUp" />
+        <Border Grid.Row="3" Grid.Column="2" Background="{DynamicResource HudFrameBrush}" Cursor="SizeNWSE" Tag="BottomRight"
+                MouseLeftButtonDown="OnGripMouseDown" MouseMove="OnGripMouseMove" MouseLeftButtonUp="OnGripMouseUp" />
+    </Grid>
+</Window>

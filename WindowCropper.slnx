@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/WindowCropper/WindowCropper.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/WindowCropper.Tests/WindowCropper.Tests.csproj" />
+  </Folder>
+</Solution>

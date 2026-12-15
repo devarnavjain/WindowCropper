@@ -118,6 +118,19 @@
             </StackPanel>
         </Grid>
 
+        <!-- Inner interaction surface (used in DWM Thumbnail mode) -->
+        <Border x:Name="ThumbnailSurface"
+                Grid.Row="2"
+                Grid.Column="1"
+                Background="#01000000"
+                Visibility="Collapsed"
+                MouseMove="OnThumbnailMouseMove"
+                MouseLeftButtonDown="OnThumbnailLeftDown"
+                MouseLeftButtonUp="OnThumbnailLeftUp"
+                MouseRightButtonDown="OnThumbnailRightDown"
+                MouseRightButtonUp="OnThumbnailRightUp"
+                MouseWheel="OnThumbnailMouseWheel" />
+
         <!-- 8 Resize Grips on the 6px border -->
         <Border Grid.Row="0" Grid.Column="0" Background="{DynamicResource HudFrameBrush}" Cursor="SizeNWSE" Tag="TopLeft"
                 MouseLeftButtonDown="OnGripMouseDown" MouseMove="OnGripMouseMove" MouseLeftButtonUp="OnGripMouseUp" />

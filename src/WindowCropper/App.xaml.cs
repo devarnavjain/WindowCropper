@@ -7,7 +7,12 @@ namespace WindowCropper;
 
 public partial class App : System.Windows.Application
 {
+    private const string InstanceMutexName = @"Local\WindowCropper_SingleInstance";
+    private const string WakeEventName = @"Local\WindowCropper_ShowSettings";
+
     private Mutex? _singleInstanceMutex;
+    private EventWaitHandle? _wakeEvent;
+    private RegisteredWaitHandle? _wakeRegistration;
     private SettingsService? _settingsService;
     private ThemeService? _themeService;
     private CropManager? _cropManager;
@@ -20,12 +25,29 @@ public partial class App : System.Windows.Application
     {
         base.OnStartup(e);
 
-        _singleInstanceMutex = new Mutex(true, @"Global\WindowCropper_SingleInstance", out bool createdNew);
+        _singleInstanceMutex = new Mutex(true, InstanceMutexName, out bool createdNew);
         if (!createdNew)
         {
+            try
+            {
+                using var existingWake = EventWaitHandle.OpenExisting(WakeEventName);
+                existingWake.Set();
+            }
+            catch
+            {
+                // Ignore if wake event is not available
+            }
             Shutdown();
             return;
         }
+
+        _wakeEvent = new EventWaitHandle(false, EventResetMode.AutoReset, WakeEventName);
+        _wakeRegistration = ThreadPool.RegisterWaitForSingleObject(
+            _wakeEvent,
+            (_, _) => Dispatcher.BeginInvoke(OpenSettings),
+            null,
+            Timeout.Infinite,
+            executeOnlyOnce: false);
 
         AppDomain.CurrentDomain.UnhandledException += (_, _) => _cropManager?.RestoreAll();
         DispatcherUnhandledException += (_, args) =>
@@ -122,10 +144,18 @@ public partial class App : System.Windows.Application
             overlay.ShowDialog();
             if (overlay.SelectedWindow != IntPtr.Zero && overlay.SelectedCrop.HasValue)
             {
-                _cropManager.ApplyCrop(
+                bool applied = _cropManager.ApplyCrop(
                     overlay.SelectedWindow,
                     overlay.SelectedCrop.Value,
                     _settingsService.Current.PinNewCropsByDefault);
+
+                if (!applied)
+                {
+                    _trayService?.ShowBalloon(
+                        "Cannot Crop Window",
+                        "Windows blocked cropping this window (it may be running as Administrator).",
+                        ToolTipIcon.Warning);
+                }
             }
         }
         finally
@@ -136,6 +166,8 @@ public partial class App : System.Windows.Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _wakeRegistration?.Unregister(null);
+        _wakeEvent?.Dispose();
         _settingsWindow?.AllowClose();
         _cropManager?.Dispose();
         _hotkeyService?.Dispose();

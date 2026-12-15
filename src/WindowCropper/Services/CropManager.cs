@@ -20,21 +20,28 @@ public sealed class CropManager : IDisposable
         _dispatcher = dispatcher;
     }
 
-    public void ApplyCrop(IntPtr targetHwnd, CropRect crop, bool pinByDefault = false)
+    public bool ApplyCrop(IntPtr targetHwnd, CropRect crop, bool pinByDefault = false)
     {
-        if (targetHwnd == IntPtr.Zero) return;
+        if (targetHwnd == IntPtr.Zero) return false;
 
         if (_sessions.TryGetValue(targetHwnd, out CroppedWindowSession? existing))
         {
             existing.UpdateCrop(crop);
-            return;
+            return true;
         }
 
         var session = new CroppedWindowSession(targetHwnd, crop, _dispatcher, pinByDefault);
         session.SessionEnded += OnSessionEnded;
         _sessions[targetHwnd] = session;
-        session.Start();
+
+        if (!session.Start())
+        {
+            _sessions.Remove(targetHwnd);
+            return false;
+        }
+
         ActiveCountChanged?.Invoke(_sessions.Count);
+        return true;
     }
 
     public void RestoreAll()

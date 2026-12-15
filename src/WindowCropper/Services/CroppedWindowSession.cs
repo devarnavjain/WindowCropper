@@ -1,3 +1,4 @@
+using System.Windows;
 using System.Windows.Threading;
 using WindowCropper.Models;
 using WindowCropper.Native;
@@ -7,6 +8,8 @@ namespace WindowCropper.Services;
 
 /// <summary>
 /// Manages the lifecycle of a single cropped window and its synchronized floating HUD.
+/// Uses native SetWindowRgn for GDI/Win32 windows, and DWM Thumbnail + off-screen tucking
+/// for DirectComposition windows (Chromium/Brave/Edge/Electron/UWP).
 /// </summary>
 public sealed class CroppedWindowSession : IDisposable
 {
@@ -19,9 +22,13 @@ public sealed class CroppedWindowSession : IDisposable
     private bool _isMovingTarget;
     private bool _isTopmost;
 
+    private PixelRect _originalBounds;
+    private PixelRect _thumbnailScreenRect;
+
     public IntPtr TargetHwnd { get; }
     public CropRect Crop { get; private set; }
     public string Title { get; }
+    public bool IsThumbnailMode { get; }
 
     public event Action<CroppedWindowSession>? SessionEnded;
 
@@ -38,17 +45,21 @@ public sealed class CroppedWindowSession : IDisposable
         if (string.IsNullOrWhiteSpace(Title))
             Title = "Cropped Window";
 
+        string className = NativeMethods.GetWindowClassName(targetHwnd);
+        IsThumbnailMode = className.StartsWith("Chrome_WidgetWin", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("ApplicationFrameWindow", StringComparison.OrdinalIgnoreCase)
+            || className.Equals("Windows.UI.Core.CoreWindow", StringComparison.OrdinalIgnoreCase);
+
         _wasInitiallyTopmost = NativeMethods.IsWindowTopmost(targetHwnd);
         _isTopmost = _wasInitiallyTopmost || pinByDefault;
 
-        // Keep delegate rooted for the lifetime of the hook
         _winEventDelegate = OnWinEvent;
     }
 
-    public void Start()
+    public bool Start()
     {
         if (!NativeMethods.IsWindow(TargetHwnd))
-            return;
+            return false;
 
         if (NativeMethods.IsIconic(TargetHwnd))
         {
@@ -56,7 +67,6 @@ public sealed class CroppedWindowSession : IDisposable
         }
         else if (NativeMethods.IsZoomed(TargetHwnd))
         {
-            // Un-maximize while preserving current screen rect so the cropped region can be dragged
             NativeMethods.GetWindowRect(TargetHwnd, out NativeMethods.RECT maxRect);
             NativeMethods.ShowWindow(TargetHwnd, NativeMethods.SW_RESTORE);
             NativeMethods.SetWindowPos(
@@ -69,9 +79,42 @@ public sealed class CroppedWindowSession : IDisposable
                 NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
         }
 
-        ApplyWindowRegion();
+        if (NativeMethods.GetWindowRect(TargetHwnd, out NativeMethods.RECT startRect))
+            _originalBounds = startRect.ToPixelRect();
 
-        if (_isTopmost && !_wasInitiallyTopmost)
+        if (IsThumbnailMode)
+        {
+            _thumbnailScreenRect = Crop.ToScreenRect(_originalBounds);
+
+            // Tuck target window off-screen (keep 1px on-screen so DWM continues 60fps updates)
+            int virtualRight = (int)Math.Round(SystemParameters.VirtualScreenLeft + SystemParameters.VirtualScreenWidth);
+            _isMovingTarget = true;
+            try
+            {
+                NativeMethods.SetWindowPos(
+                    TargetHwnd,
+                    IntPtr.Zero,
+                    virtualRight - 1,
+                    _originalBounds.Top,
+                    0,
+                    0,
+                    NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+            }
+            finally
+            {
+                _isMovingTarget = false;
+            }
+        }
+        else
+        {
+            if (!ApplyWindowRegion())
+            {
+                Dispose();
+                return false;
+            }
+        }
+
+        if (_isTopmost && !_wasInitiallyTopmost && !IsThumbnailMode)
         {
             NativeMethods.SetWindowPos(
                 TargetHwnd,
@@ -80,12 +123,11 @@ public sealed class CroppedWindowSession : IDisposable
                 NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
         }
 
-        _hud = new CropHudWindow(this, _isTopmost);
+        _hud = new CropHudWindow(this, _isTopmost, IsThumbnailMode);
         _hud.Show();
         SyncHudPosition();
 
-        uint pid = 0;
-        uint tid = NativeMethods.GetWindowThreadProcessId(TargetHwnd, out pid);
+        uint tid = NativeMethods.GetWindowThreadProcessId(TargetHwnd, out uint pid);
         _winEventHook = NativeMethods.SetWinEventHook(
             NativeMethods.EVENT_SYSTEM_MINIMIZESTART,
             NativeMethods.EVENT_OBJECT_LOCATIONCHANGE,
@@ -94,11 +136,25 @@ public sealed class CroppedWindowSession : IDisposable
             pid,
             tid,
             NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
+
+        return true;
     }
 
     public void MoveTargetBy(int dxPx, int dyPx)
     {
         if (_isDisposed || !NativeMethods.IsWindow(TargetHwnd)) return;
+
+        if (IsThumbnailMode)
+        {
+            _thumbnailScreenRect = new PixelRect(
+                _thumbnailScreenRect.Left + dxPx,
+                _thumbnailScreenRect.Top + dyPx,
+                _thumbnailScreenRect.Right + dxPx,
+                _thumbnailScreenRect.Bottom + dyPx);
+            SyncHudPosition();
+            return;
+        }
+
         if (!NativeMethods.GetWindowRect(TargetHwnd, out NativeMethods.RECT rect)) return;
 
         _isMovingTarget = true;
@@ -128,7 +184,20 @@ public sealed class CroppedWindowSession : IDisposable
 
         PixelRect winRect = rect.ToPixelRect();
         Crop = newCrop.ClampToWindow(winRect.Width, winRect.Height);
-        ApplyWindowRegion();
+
+        if (IsThumbnailMode)
+        {
+            _thumbnailScreenRect = PixelRect.FromXYWH(
+                _thumbnailScreenRect.Left,
+                _thumbnailScreenRect.Top,
+                Crop.Width,
+                Crop.Height);
+        }
+        else
+        {
+            ApplyWindowRegion();
+        }
+
         SyncHudPosition();
     }
 
@@ -138,8 +207,28 @@ public sealed class CroppedWindowSession : IDisposable
         if (!NativeMethods.GetWindowRect(TargetHwnd, out NativeMethods.RECT rect)) return;
 
         PixelRect winRect = rect.ToPixelRect();
-        Crop = anchorCrop.Resize(edge, dxPx, dyPx, winRect.Width, winRect.Height);
-        ApplyWindowRegion();
+        CropRect next = anchorCrop.Resize(edge, dxPx, dyPx, winRect.Width, winRect.Height);
+
+        if (IsThumbnailMode)
+        {
+            int dLeft = next.X - Crop.X;
+            int dTop = next.Y - Crop.Y;
+            int dRight = next.Right - Crop.Right;
+            int dBottom = next.Bottom - Crop.Bottom;
+
+            _thumbnailScreenRect = new PixelRect(
+                _thumbnailScreenRect.Left + dLeft,
+                _thumbnailScreenRect.Top + dTop,
+                _thumbnailScreenRect.Right + dRight,
+                _thumbnailScreenRect.Bottom + dBottom);
+        }
+
+        Crop = next;
+        if (!IsThumbnailMode)
+        {
+            ApplyWindowRegion();
+        }
+
         SyncHudPosition();
     }
 
@@ -148,15 +237,45 @@ public sealed class CroppedWindowSession : IDisposable
         if (_isDisposed || !NativeMethods.IsWindow(TargetHwnd)) return;
 
         _isTopmost = topmost;
-        IntPtr insertAfter = topmost ? NativeMethods.HWND_TOPMOST : NativeMethods.HWND_NOTOPMOST;
-
-        NativeMethods.SetWindowPos(
-            TargetHwnd,
-            insertAfter,
-            0, 0, 0, 0,
-            NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+        if (!IsThumbnailMode)
+        {
+            IntPtr insertAfter = topmost ? NativeMethods.HWND_TOPMOST : NativeMethods.HWND_NOTOPMOST;
+            NativeMethods.SetWindowPos(
+                TargetHwnd,
+                insertAfter,
+                0, 0, 0, 0,
+                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+        }
 
         _hud?.UpdateTopmost(topmost);
+    }
+
+    public void ForwardMouseMessage(uint msg, int localXInCrop, int localYInCrop, int wParamHigh = 0)
+    {
+        if (!IsThumbnailMode || _isDisposed || !NativeMethods.IsWindow(TargetHwnd)) return;
+        if (!NativeMethods.GetWindowRect(TargetHwnd, out NativeMethods.RECT winRect)) return;
+
+        int targetScreenX = winRect.Left + Crop.X + localXInCrop;
+        int targetScreenY = winRect.Top + Crop.Y + localYInCrop;
+        var screenPt = new NativeMethods.POINT { X = targetScreenX, Y = targetScreenY };
+
+        var clientPt = screenPt;
+        NativeMethods.ScreenToClient(TargetHwnd, ref clientPt);
+        IntPtr child = NativeMethods.ChildWindowFromPointEx(
+            TargetHwnd,
+            clientPt,
+            NativeMethods.CWP_SKIPINVISIBLE | NativeMethods.CWP_SKIPDISABLED | NativeMethods.CWP_SKIPTRANSPARENT);
+
+        IntPtr destHwnd = child != IntPtr.Zero ? child : TargetHwnd;
+        var destPt = screenPt;
+        NativeMethods.ScreenToClient(destHwnd, ref destPt);
+
+        IntPtr lParam = new((destPt.Y << 16) | (destPt.X & 0xFFFF));
+        IntPtr wParam = msg == NativeMethods.WM_MOUSEWHEEL
+            ? new IntPtr(wParamHigh << 16)
+            : IntPtr.Zero;
+
+        NativeMethods.PostMessageW(destHwnd, msg, wParam, lParam);
     }
 
     public void CloseTargetWindow()
@@ -169,26 +288,22 @@ public sealed class CroppedWindowSession : IDisposable
         }
     }
 
-    public PixelRect GetTargetWindowRect()
+    private bool ApplyWindowRegion()
     {
-        return NativeMethods.GetWindowRect(TargetHwnd, out NativeMethods.RECT r)
-            ? r.ToPixelRect()
-            : default;
-    }
-
-    private void ApplyWindowRegion()
-    {
-        if (!NativeMethods.IsWindow(TargetHwnd)) return;
+        if (!NativeMethods.IsWindow(TargetHwnd)) return false;
 
         IntPtr hRgn = NativeMethods.CreateRectRgn(Crop.X, Crop.Y, Crop.Right, Crop.Bottom);
-        if (hRgn == IntPtr.Zero) return;
+        if (hRgn == IntPtr.Zero) return false;
 
-        // SetWindowRgn takes ownership of hRgn on success; only delete on failure
         int result = NativeMethods.SetWindowRgn(TargetHwnd, hRgn, true);
+        DiagnosticLog.Write($"SetWindowRgn hwnd=0x{TargetHwnd.ToInt64():X} crop={Crop} result={result} err={System.Runtime.InteropServices.Marshal.GetLastWin32Error()}");
         if (result == 0)
         {
             NativeMethods.DeleteObject(hRgn);
+            return false;
         }
+
+        return true;
     }
 
     private void SyncHudPosition()
@@ -204,10 +319,14 @@ public sealed class CroppedWindowSession : IDisposable
         if (!_hud.IsVisible)
             _hud.Show();
 
-        if (NativeMethods.GetWindowRect(TargetHwnd, out NativeMethods.RECT winRect))
+        if (IsThumbnailMode)
+        {
+            _hud.PositionAround(_thumbnailScreenRect, TargetHwnd, Crop);
+        }
+        else if (NativeMethods.GetWindowRect(TargetHwnd, out NativeMethods.RECT winRect))
         {
             PixelRect cropScreen = Crop.ToScreenRect(winRect.ToPixelRect());
-            _hud.PositionAround(cropScreen, TargetHwnd);
+            _hud.PositionAround(cropScreen, TargetHwnd, Crop);
         }
     }
 
@@ -229,7 +348,7 @@ public sealed class CroppedWindowSession : IDisposable
             return;
         }
 
-        if (_isMovingTarget)
+        if (_isMovingTarget || IsThumbnailMode)
             return;
 
         if (eventType is NativeMethods.EVENT_OBJECT_LOCATIONCHANGE
@@ -251,27 +370,44 @@ public sealed class CroppedWindowSession : IDisposable
             _winEventHook = IntPtr.Zero;
         }
 
-        if (NativeMethods.IsWindow(TargetHwnd))
-        {
-            NativeMethods.SetWindowRgn(TargetHwnd, IntPtr.Zero, true);
-
-            if (_isTopmost != _wasInitiallyTopmost)
-            {
-                IntPtr insertAfter = _wasInitiallyTopmost
-                    ? NativeMethods.HWND_TOPMOST
-                    : NativeMethods.HWND_NOTOPMOST;
-                NativeMethods.SetWindowPos(
-                    TargetHwnd,
-                    insertAfter,
-                    0, 0, 0, 0,
-                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
-            }
-        }
-
         if (_hud is not null)
         {
             _hud.CloseFromSession();
             _hud = null;
+        }
+
+        if (NativeMethods.IsWindow(TargetHwnd))
+        {
+            if (IsThumbnailMode)
+            {
+                if (_originalBounds.Width > 0 && _originalBounds.Height > 0)
+                {
+                    NativeMethods.SetWindowPos(
+                        TargetHwnd,
+                        IntPtr.Zero,
+                        _originalBounds.Left,
+                        _originalBounds.Top,
+                        0,
+                        0,
+                        NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+                }
+            }
+            else
+            {
+                NativeMethods.SetWindowRgn(TargetHwnd, IntPtr.Zero, true);
+
+                if (_isTopmost != _wasInitiallyTopmost)
+                {
+                    IntPtr insertAfter = _wasInitiallyTopmost
+                        ? NativeMethods.HWND_TOPMOST
+                        : NativeMethods.HWND_NOTOPMOST;
+                    NativeMethods.SetWindowPos(
+                        TargetHwnd,
+                        insertAfter,
+                        0, 0, 0, 0,
+                        NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                }
+            }
         }
 
         SessionEnded?.Invoke(this);

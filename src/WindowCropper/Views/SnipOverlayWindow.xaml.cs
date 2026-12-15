@@ -98,47 +98,88 @@ public partial class SnipOverlayWindow : Window
             (int)Math.Round(bottomRightPx.X),
             (int)Math.Round(bottomRightPx.Y));
 
-        // Hide overlay so WindowFromPoint hits the underlying target window
+        // Hide overlay before resolving target window
         Hide();
 
-        var centerPx = new NativeMethods.POINT
-        {
-            X = (selectionPx.Left + selectionPx.Right) / 2,
-            Y = (selectionPx.Top + selectionPx.Bottom) / 2
-        };
+        IntPtr rootHwnd = FindTargetWindow(selectionPx);
+        Services.DiagnosticLog.Write($"Snip selection={selectionPx}, foundHwnd=0x{rootHwnd.ToInt64():X} ('{NativeMethods.GetWindowTitle(rootHwnd)}')");
 
-        IntPtr hitHwnd = NativeMethods.WindowFromPoint(centerPx);
-        IntPtr rootHwnd = hitHwnd != IntPtr.Zero
-            ? NativeMethods.GetAncestor(hitHwnd, NativeMethods.GA_ROOT)
-            : IntPtr.Zero;
-
-        if (IsValidTargetWindow(rootHwnd))
+        if (rootHwnd != IntPtr.Zero && NativeMethods.GetWindowRect(rootHwnd, out NativeMethods.RECT winRect))
         {
-            if (NativeMethods.GetWindowRect(rootHwnd, out NativeMethods.RECT winRect))
+            PixelRect winPx = winRect.ToPixelRect();
+            CropRect? crop = CropRect.FromScreenSelection(selectionPx, winPx);
+            Services.DiagnosticLog.Write($"WindowRect={winPx}, computedCrop={crop}");
+            if (crop.HasValue)
             {
-                CropRect? crop = CropRect.FromScreenSelection(selectionPx, winRect.ToPixelRect());
-                if (crop.HasValue)
-                {
-                    SelectedWindow = rootHwnd;
-                    SelectedCrop = crop.Value;
-                    Close();
-                    return;
-                }
+                SelectedWindow = rootHwnd;
+                SelectedCrop = crop.Value;
+                Close();
+                return;
             }
         }
 
         Close();
     }
 
-    private bool IsValidTargetWindow(IntPtr hwnd)
+    private IntPtr FindTargetWindow(PixelRect selectionPx)
     {
-        if (hwnd == IntPtr.Zero) return false;
-        if (hwnd == NativeMethods.GetShellWindow() || hwnd == NativeMethods.GetDesktopWindow()) return false;
+        int centerX = (selectionPx.Left + selectionPx.Right) / 2;
+        int centerY = (selectionPx.Top + selectionPx.Bottom) / 2;
+        IntPtr shellHwnd = NativeMethods.GetShellWindow();
+        IntPtr desktopHwnd = NativeMethods.GetDesktopWindow();
+        uint ownPid = (uint)Environment.ProcessId;
 
-        _ = NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
-        if (pid == (uint)Environment.ProcessId) return false;
+        IntPtr firstCenterMatch = IntPtr.Zero;
+        IntPtr bestOverlapMatch = IntPtr.Zero;
+        int bestOverlapArea = 0;
 
-        return NativeMethods.IsWindow(hwnd);
+        NativeMethods.EnumWindows((hwnd, lParam) =>
+        {
+            if (hwnd == IntPtr.Zero || hwnd == shellHwnd || hwnd == desktopHwnd)
+                return true;
+
+            _ = NativeMethods.GetWindowThreadProcessId(hwnd, out uint pid);
+            if (pid == ownPid)
+                return true;
+
+            if (!NativeMethods.IsWindowVisible(hwnd) || NativeMethods.IsIconic(hwnd) || NativeMethods.IsWindowCloaked(hwnd))
+                return true;
+
+            long exStyle = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
+            if ((exStyle & NativeMethods.WS_EX_TRANSPARENT) != 0)
+                return true;
+
+            if ((exStyle & NativeMethods.WS_EX_NOACTIVATE) != 0 && (exStyle & NativeMethods.WS_EX_TOOLWINDOW) != 0)
+                return true;
+
+            if ((exStyle & NativeMethods.WS_EX_TOOLWINDOW) != 0 && string.IsNullOrEmpty(NativeMethods.GetWindowTitle(hwnd)))
+                return true;
+
+            PixelRect bounds = NativeMethods.GetDwmBoundsOrWindowRect(hwnd);
+            if (bounds.Width < CropRect.DefaultMinSize || bounds.Height < CropRect.DefaultMinSize)
+                return true;
+
+            if (centerX >= bounds.Left && centerX < bounds.Right &&
+                centerY >= bounds.Top && centerY < bounds.Bottom)
+            {
+                firstCenterMatch = hwnd;
+                return false; // Topmost window containing selection center
+            }
+
+            PixelRect overlap = selectionPx.Intersect(bounds);
+            int area = overlap.Width * overlap.Height;
+            if (area > bestOverlapArea &&
+                overlap.Width >= CropRect.MinSelectionThreshold &&
+                overlap.Height >= CropRect.MinSelectionThreshold)
+            {
+                bestOverlapArea = area;
+                bestOverlapMatch = hwnd;
+            }
+
+            return true;
+        }, IntPtr.Zero);
+
+        return firstCenterMatch != IntPtr.Zero ? firstCenterMatch : bestOverlapMatch;
     }
 
     private void UpdateSelectionVisuals(Rect rect)

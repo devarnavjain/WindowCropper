@@ -1,13 +1,11 @@
 using System.Windows;
-using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using WindowCropper.Models;
 using WindowCropper.Native;
 using WindowCropper.Services;
-using Brush = System.Windows.Media.Brush;
-using Brushes = System.Windows.Media.Brushes;
+using Point = System.Windows.Point;
 
 namespace WindowCropper.Views;
 
@@ -17,7 +15,9 @@ public partial class CropHudWindow : Window
     private const int TopBarDip = 28;
 
     private readonly CroppedWindowSession _session;
+    private readonly bool _isThumbnailMode;
     private IntPtr _hwnd;
+    private IntPtr _thumbnailId;
     private bool _allowClose;
 
     private bool _isDraggingWindow;
@@ -28,10 +28,16 @@ public partial class CropHudWindow : Window
     private NativeMethods.POINT _resizeStartCursorPx;
     private CropRect _resizeStartCrop;
 
-    public CropHudWindow(CroppedWindowSession session, bool isTopmost)
+    public CropHudWindow(CroppedWindowSession session, bool isTopmost, bool isThumbnailMode = false)
     {
         _session = session;
+        _isThumbnailMode = isThumbnailMode;
         InitializeComponent();
+
+        if (_isThumbnailMode)
+        {
+            ThumbnailSurface.Visibility = Visibility.Visible;
+        }
 
         TitleText.Text = session.Title;
         UpdateTopmost(isTopmost);
@@ -45,6 +51,11 @@ public partial class CropHudWindow : Window
         long exStyle = NativeMethods.GetWindowLongPtr(_hwnd, NativeMethods.GWL_EXSTYLE).ToInt64();
         exStyle |= NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE;
         NativeMethods.SetWindowLongPtr(_hwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(exStyle));
+
+        if (_isThumbnailMode)
+        {
+            _ = NativeMethods.DwmRegisterThumbnail(_hwnd, _session.TargetHwnd, out _thumbnailId);
+        }
     }
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
@@ -54,6 +65,12 @@ public partial class CropHudWindow : Window
             e.Cancel = true;
             _session.Dispose();
             return;
+        }
+
+        if (_thumbnailId != IntPtr.Zero)
+        {
+            NativeMethods.DwmUnregisterThumbnail(_thumbnailId);
+            _thumbnailId = IntPtr.Zero;
         }
 
         base.OnClosing(e);
@@ -73,7 +90,7 @@ public partial class CropHudWindow : Window
             topmost ? "HudAccentBrush" : "HudForeground");
     }
 
-    public void PositionAround(PixelRect cropScreen, IntPtr targetHwnd)
+    public void PositionAround(PixelRect cropScreen, IntPtr targetHwnd, CropRect sourceCrop)
     {
         if (_hwnd == IntPtr.Zero) return;
 
@@ -92,7 +109,45 @@ public partial class CropHudWindow : Window
             outer.Height,
             NativeMethods.SWP_NOACTIVATE);
 
-        ApplyHollowRegion(outer.Width, outer.Height, innerLocal);
+        if (_isThumbnailMode)
+        {
+            UpdateDwmThumbnail(innerLocal, sourceCrop);
+        }
+        else
+        {
+            ApplyHollowRegion(outer.Width, outer.Height, innerLocal);
+        }
+    }
+
+    private void UpdateDwmThumbnail(PixelRect innerLocal, CropRect sourceCrop)
+    {
+        if (_thumbnailId == IntPtr.Zero) return;
+
+        var props = new NativeMethods.DWM_THUMBNAIL_PROPERTIES
+        {
+            dwFlags = NativeMethods.DWM_TNP_RECTDESTINATION
+                    | NativeMethods.DWM_TNP_RECTSOURCE
+                    | NativeMethods.DWM_TNP_VISIBLE
+                    | NativeMethods.DWM_TNP_OPACITY,
+            rcDestination = new NativeMethods.RECT
+            {
+                Left = innerLocal.Left,
+                Top = innerLocal.Top,
+                Right = innerLocal.Right,
+                Bottom = innerLocal.Bottom
+            },
+            rcSource = new NativeMethods.RECT
+            {
+                Left = sourceCrop.X,
+                Top = sourceCrop.Y,
+                Right = sourceCrop.Right,
+                Bottom = sourceCrop.Bottom
+            },
+            opacity = 255,
+            fVisible = true
+        };
+
+        NativeMethods.DwmUpdateThumbnailProperties(_thumbnailId, ref props);
     }
 
     private void ApplyHollowRegion(int outerWidth, int outerHeight, PixelRect innerLocal)
@@ -120,6 +175,49 @@ public partial class CropHudWindow : Window
 
         if (outerRgn != IntPtr.Zero) NativeMethods.DeleteObject(outerRgn);
         if (innerRgn != IntPtr.Zero) NativeMethods.DeleteObject(innerRgn);
+    }
+
+    private (int X, int Y) ToCropLocalPx(System.Windows.Input.MouseEventArgs e)
+    {
+        Point posDip = e.GetPosition(ThumbnailSurface);
+        DpiScale dpi = VisualTreeHelper.GetDpi(this);
+        return ((int)Math.Round(posDip.X * dpi.DpiScaleX), (int)Math.Round(posDip.Y * dpi.DpiScaleY));
+    }
+
+    private void OnThumbnailMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        var (x, y) = ToCropLocalPx(e);
+        _session.ForwardMouseMessage(NativeMethods.WM_MOUSEMOVE, x, y);
+    }
+
+    private void OnThumbnailLeftDown(object sender, MouseButtonEventArgs e)
+    {
+        var (x, y) = ToCropLocalPx(e);
+        _session.ForwardMouseMessage(NativeMethods.WM_LBUTTONDOWN, x, y);
+    }
+
+    private void OnThumbnailLeftUp(object sender, MouseButtonEventArgs e)
+    {
+        var (x, y) = ToCropLocalPx(e);
+        _session.ForwardMouseMessage(NativeMethods.WM_LBUTTONUP, x, y);
+    }
+
+    private void OnThumbnailRightDown(object sender, MouseButtonEventArgs e)
+    {
+        var (x, y) = ToCropLocalPx(e);
+        _session.ForwardMouseMessage(NativeMethods.WM_RBUTTONDOWN, x, y);
+    }
+
+    private void OnThumbnailRightUp(object sender, MouseButtonEventArgs e)
+    {
+        var (x, y) = ToCropLocalPx(e);
+        _session.ForwardMouseMessage(NativeMethods.WM_RBUTTONUP, x, y);
+    }
+
+    private void OnThumbnailMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        var (x, y) = ToCropLocalPx(e);
+        _session.ForwardMouseMessage(NativeMethods.WM_MOUSEWHEEL, x, y, e.Delta);
     }
 
     private void OnDragBarMouseDown(object sender, MouseButtonEventArgs e)

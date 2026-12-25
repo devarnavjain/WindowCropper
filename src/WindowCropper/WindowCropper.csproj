@@ -11,6 +11,11 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <AssemblyName>WindowCropper</AssemblyName>
     <RootNamespace>WindowCropper</RootNamespace>
+    <ApplicationIcon>Assets\WindowCropper.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\WindowCropper.ico" />
+  </ItemGroup>
 
 </Project>

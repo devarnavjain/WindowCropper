@@ -22,7 +22,7 @@ public sealed class TrayService : IDisposable
 
     public TrayService()
     {
-        _trayIcon = CreateCropIcon();
+        _trayIcon = LoadAppIcon() ?? CreateCropIcon();
 
         var menu = new ContextMenuStrip();
         menu.Items.Add("Open Settings", null, (_, _) => SettingsRequested?.Invoke());
@@ -56,6 +56,26 @@ public sealed class TrayService : IDisposable
     public void ShowBalloon(string title, string message, ToolTipIcon icon = ToolTipIcon.Info)
     {
         _notifyIcon.ShowBalloonTip(3500, title, message, icon);
+    }
+
+    private static Icon? LoadAppIcon()
+    {
+        try
+        {
+            var streamInfo = System.Windows.Application.GetResourceStream(
+                new Uri("pack://application:,,,/Assets/WindowCropper.ico"));
+            if (streamInfo?.Stream is not null)
+            {
+                using var stream = streamInfo.Stream;
+                return new Icon(stream, new Size(32, 32));
+            }
+        }
+        catch
+        {
+            // Fall back to procedurally drawn icon
+        }
+
+        return null;
     }
 
     private static Icon CreateCropIcon()

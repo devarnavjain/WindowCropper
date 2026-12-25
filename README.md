@@ -2,6 +2,8 @@
 
 A lightweight Windows desktop utility that lets you crop any live application window down to a selected rectangular region while keeping it fully interactive.
 
+![WindowCropper Settings](docs/settings.png)
+
 ## Features
 
 - **Interactive Cropping:** Select any region of an open window using a snip-style overlay, leaving only the chosen area visible and interactive.

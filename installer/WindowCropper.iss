@@ -1,7 +1,7 @@
 ; Inno Setup Script for WindowCropper
 
 #define MyAppName "WindowCropper"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.0.1"
 #define MyAppPublisher "devarnavjain"
 #define MyAppURL "https://github.com/devarnavjain/WindowCropper"
 #define MyAppExeName "WindowCropper.exe"
@@ -19,7 +19,7 @@ DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\artifacts
-OutputBaseFilename=WindowCropper-Setup-v1.0.0-win-x64
+OutputBaseFilename=WindowCropper-Setup-v1.0.1-win-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
